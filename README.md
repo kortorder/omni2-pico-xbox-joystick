@@ -1,10 +1,12 @@
 # Omni2 Mouse 2 to Xbox Adaptive Controller
 
+**Chair bridge 0.1.7** · [Set up Bluetooth](#first-installation-and-pairing) · [Turn nudges off](#four-nudge-buttons) · [Share the right stick](#optional-shared-right-stick-017) · [What changed](COMMUNITY-UPDATE.md)
+
 [Download the complete joystick bridge and Mac editor source ZIP](https://github.com/kortorder/omni2-pico-xbox-joystick/raw/refs/heads/main/omni2-pico-xbox-joystick-source.zip). Extract it before following the setup steps below.
 
 Use the Bluetooth **Mouse 2** mode of a Permobil Omni2 as a right stick for games. A Raspberry Pi Pico W receives relative mouse motion over Bluetooth Classic and presents a USB joystick to the **right USB port** of an Xbox Adaptive Controller (XAC). A gentle hold turns the camera. Quick chair clicks or scroll nudges can tap any of twelve USB button positions. The mappings are saved on the Pico.
 
-The chair supplies ordinary Bluetooth mouse input. This project does not control chair movement, change drive programming, or connect to wheelchair wiring. The standard Bluetooth-only build requires no phone, app account or Wi-Fi password. The optional shared-stick relay described below also needs private Wi-Fi configuration. This is a source project. Each operator builds an image for their own Pico and USB identity.
+The chair supplies ordinary Bluetooth mouse input. This project does not control chair movement, change drive programming, or connect to wheelchair wiring. The standard Bluetooth-only build needs no phone, app account or Wi-Fi password. The optional shared right stick uses local Wi-Fi. This is a source project. Each operator builds an image for their own Pico and USB identity.
 
 ## What you need
 
@@ -79,7 +81,8 @@ A chair that demonstrably negotiates **seven** encryption-key bytes cannot pass 
 The staged firmware was built for RP2040 and its host tests exercise descriptor parsing, peer selection, security refusal, stored bonds, USB neutralization, direction mapping, nudge timing and settings. Both the normal strict and single-peer operating configurations run the complete polling-loop fixture for four nudge mappings, fine motion, disconnect and return to center. The predecessor single-peer setup was observed on a Mac with a physical Omni2. The new strict configuration’s nudge behavior was validated with host fixtures. Each new chair, USB identity, XAC and game still needs the wired and console checks above.
 
 The source includes no prebuilt firmware, chair identifiers, bonds or bench captures. Dependency sources come from the external Pico SDK. [Dependency provenance and notices](THIRD_PARTY.md)
-## Optional shared right stick (0.1.6)
+
+## Optional shared right stick (0.1.7)
 
 The ordinary Bluetooth-only firmware remains available and builds by default. An optional
 Wi-Fi receiver lets the phone Pico send its right-stick input to this chair Pico while both
@@ -98,16 +101,43 @@ outside this source directory defining `SC_WIFI_SSID`, `SC_WIFI_PASSWORD` and
 `SC_WIFI_COUNTRY`. Add `-DOMNI_PHONE_RELAY=ON -DOMNI_WIFI_CONFIG=/absolute/private/config.h`
 to the normal build command; keep the same `OMNI_APPROVED_MOUSE2_FILE` option if this chair
 already needs its approved Mouse 2 compatibility build. The standard build needs no Wi-Fi
-configuration. Wi-Fi recovery does not deinitialize the shared Bluetooth radio.
+configuration. Bluetooth can stay connected while Wi-Fi recovers.
 The relay build disables Wi-Fi power saving after enabling the station interface to avoid
 beacon/sleep delays. If that setup fails, the relay stays unavailable while the chair
 Bluetooth and USB paths continue. The 250 ms chair lease is unchanged.
 
-The matching Mac maintenance tool adds `--get-wifi 0xLOCATION`. It reads the chair's IPv4
-address, UDP port 42737 and readiness without returning network names/passwords or changing
-settings. The phone Pico is built for this exact address; reserve it in the router if it
-changes between sessions. Credential-bearing build outputs are private and must not be
-included in community source releases.
+If both boards use the same Wi-Fi network, one way to obtain that header is to prepare the [phone bridge's private build](https://github.com/kortorder/simplecontroller-pico-wifi-bridge/blob/main/bridge/firmware/README.md) with no chair option first. The build produces `private-config.h` in its private output directory. Use that file’s absolute path as `OMNI_WIFI_CONFIG`. Keep it private, since it contains the Wi-Fi password. After the chair joins Wi-Fi, look up the chair Pico's MAC in the router device list, then make the final phone bridge build with `--chair-mac`. A preliminary phone image does not need to be flashed.
+
+### Find this chair after a Wi-Fi address change
+
+For automatic discovery, add `-DOMNI_CHAIR_DISCOVERY=ON` to the chair relay build. Use
+matching discovery firmware on the phone Pico configured with this chair Pico's Wi-Fi
+MAC address. The MAC belongs to the Pico, separate from the Bluetooth address of
+Mouse 2. Existing fixed-address relay builds still work. If using a fixed address,
+reserve that address in the router to keep the link working across restarts.
+
+Keep both Picos on the same trusted Wi-Fi subnet and allow local broadcasts and
+device-to-device traffic. No port forwarding is needed. When an address changes,
+let the controls rest at center before moving the camera again. No changes to
+Xbox mappings, saved phone layouts, or wheelchair Bluetooth pairing are required.
+
+For phone input, always connect the app to the **phone Pico** on UDP 42736. In [Simple Controller for iPhone 1.0.18 (57)](https://github.com/kortorder/simplecontroller-ios), use **Find my Pico automatically** with phone firmware 0.25.1 built with `--app-discovery`. Enter the **phone** Pico’s Wi-Fi ID in the app. Enter the **chair** Pico’s Wi-Fi MAC only when building the phone firmware. [Step-by-step iPhone and manual Android connection](https://github.com/kortorder/simplecontroller-pico-wifi-bridge#connect-an-iphone)
+
+For Android 0.24.1-preview10 or manual iPhone connection, enter the current phone Pico IPv4 address. Both apps can use the two-board feature. [Full two-board setup](https://github.com/kortorder/simplecontroller-pico-wifi-bridge/blob/main/docs/CHAIR_RIGHT_STICK_RELAY.md)
+
+The chair responds to a 32-byte SCRD v1 request on its existing UDP port 42737
+only when the requested address matches its station MAC and the source is a local
+unicast peer. It echoes the request nonce directly to that peer without taking
+ownership of the stick or extending an active session. This distinguishes boards
+on a trusted network. MAC addresses are public identifiers and can be imitated.
+On local IPv4 address or mask changes the chair retires the previous phone input
+and requires a new session starting at neutral. Bluetooth continues independently.
+
+The Mac maintenance tool's `--get-wifi 0xLOCATION` reads the chair's IPv4 address,
+port and readiness without returning network names or passwords or changing
+settings. Keep private build outputs out of community source releases.
+
+### Input handoff and verification
 
 The relay accepts only SCX2 format 2 right-stick axes with a fresh session/challenge and
 initial neutral transfer. It rejects left-stick, button, hat and trigger payloads. Each ACK
@@ -118,12 +148,13 @@ upstream connection can therefore take about 1.25 seconds to retire through both
 plus USB propagation. A stuck USB transfer triggers the existing 350 ms endpoint recovery.
 These are software bounds, not measured radio latency guarantees.
 
-Host fixtures cover the real main polling loop, source handoff, all four phone directions,
-independent link loss, stale USB completions, maintenance and unchanged standalone behavior.
-Real Mac USB and live phone/chair tests confirmed all four phone directions, chair input,
-neutral release and source handoff. Complete combined Xbox acceptance remains a separate
-hardware check for the optional private build.
+Run `PICO_SDK_PATH=/path/to/pico-sdk bash tests/check-phone-relay.sh` for the host
+fixtures. They cover the real main polling loop, source handoff, all four phone directions,
+independent link loss, stale USB completions, maintenance, discovery in the presence of
+pending USB replies, and address changes. The older `tests/relay-verification.json`
+records the historical 0.1.6 baseline.
 
+The two discovery-enabled boards have been checked on a Mac with live iPhone and chair input, including handoff and return to center. Router address changes were simulated. Check your own XAC and game after installing the optional private build.
 
 ## App, phone bridge and beginner help
 

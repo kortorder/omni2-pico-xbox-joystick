@@ -5,6 +5,10 @@
 #include "pico/stdlib.h"
 #include "lwip/udp.h"
 #include "lwip/netif.h"
+#if OMNI_CHAIR_DISCOVERY
+#include "relay_protocol/relay_discovery.hpp"
+#include <algorithm>
+#endif
 #include OMNI_WIFI_CONFIG_HEADER
 #include <optional>
 
@@ -18,6 +22,12 @@ std::uint64_t next_join = 0;
 std::uint8_t wifi_state = 1;
 bool joined = false;
 bool low_latency_ready = false;
+#if OMNI_CHAIR_DISCOVERY
+std::uint32_t joined_ip = 0, joined_mask = 0;
+std::uint32_t host_ip(const ip4_addr_t *address) {
+    return lwip_ntohl(ip4_addr_get_u32(address));
+}
+#endif
 scx2::Token random_token(void *) {
     scx2::Token token{};
     for (unsigned i = 0; i < token.size(); i += 8) {
@@ -26,16 +36,20 @@ scx2::Token random_token(void *) {
     }
     return token;
 }
-void send_to(const scx2::Packet &packet, const ip_addr_t &address, std::uint16_t target_port) {
-    const auto bytes = scx2::encode(packet);
-    if (!socket || !target_port || !joined || !bytes) return;
+void send_bytes(const std::uint8_t *data, std::uint16_t size, const ip_addr_t &address,
+                std::uint16_t target_port) {
+    if (!socket || !target_port || !joined) return;
     cyw43_arch_lwip_begin();
-    if (auto *buffer = pbuf_alloc(PBUF_TRANSPORT, bytes->size, PBUF_RAM)) {
-        if (pbuf_take(buffer, bytes->bytes.data(), bytes->size) == ERR_OK)
+    if (auto *buffer = pbuf_alloc(PBUF_TRANSPORT, size, PBUF_RAM)) {
+        if (pbuf_take(buffer, data, size) == ERR_OK)
             (void)udp_sendto(socket, buffer, &address, target_port);
         pbuf_free(buffer);
     }
     cyw43_arch_lwip_end();
+}
+void send_to(const scx2::Packet &packet, const ip_addr_t &address, std::uint16_t target_port) {
+    if (const auto bytes = scx2::encode(packet))
+        send_bytes(bytes->bytes.data(), bytes->size, address, target_port);
 }
 void send(const scx2::Packet &packet, void *) { send_to(packet, peer, peer_port); }
 void receive(void *, udp_pcb *, pbuf *buffer, const ip_addr_t *address, u16_t source_port) {
@@ -46,7 +60,26 @@ void receive(void *, udp_pcb *, pbuf *buffer, const ip_addr_t *address, u16_t so
     const auto count = buffer->tot_len;
     const bool copied = count <= bytes.size() && pbuf_copy_partial(buffer, bytes.data(), count, 0) == count;
     pbuf_free(buffer);
-    if (!copied || !relay || !source_port || !ipv4) return;
+    if (!copied || !relay || !source_port || !ipv4 || !joined) return;
+#if OMNI_CHAIR_DISCOVERY
+    const auto *station = &cyw43_state.netif[CYW43_ITF_STA];
+    // DHCP can change inside cyw43_arch_poll. Wait for phone_wifi_poll to
+    // retire the previous session before processing the new network.
+    if (host_ip(netif_ip4_addr(station)) != joined_ip ||
+        host_ip(netif_ip4_netmask(station)) != joined_mask) return;
+    if (count == scx2::discovery::Wire{}.size()) {
+        // Discovery does not acquire an input session, extend a lease, or
+        // redirect replies for an in-flight USB transfer. Reply to this
+        // datagram's copied source only. The station MAC comes from CYW43.
+        scx2::discovery::Mac mac{};
+        if (station->hwaddr_len != mac.size() ||
+            !scx2::discovery::is_peer(host_ip(ip_2_ip4(&source)), joined_ip, joined_mask)) return;
+        std::copy_n(station->hwaddr, mac.size(), mac.begin());
+        if (const auto reply = scx2::discovery::respond(bytes.data(), count, mac))
+            send_bytes(reply->data(), reply->size(), source, source_port);
+        return;
+    }
+#endif
     if (relay->active() && (!ip_addr_cmp(&peer, &source) || source_port != peer_port)) return;
     const auto packet = scx2::decode(bytes.data(), count);
     if (!packet) return;
@@ -103,6 +136,19 @@ void omni::phone_wifi_poll(std::uint64_t now) {
         if (now >= next_join || next_join - now > 15'000'000) join(now);
         return;
     }
+#if OMNI_CHAIR_DISCOVERY
+    const auto *station = &cyw43_state.netif[CYW43_ITF_STA];
+    const auto address = host_ip(netif_ip4_addr(station));
+    const auto mask = host_ip(netif_ip4_netmask(station));
+    if (joined && (address != joined_ip || mask != joined_mask)) {
+        // DHCP renewal without a link-down event. Keep the wildcard UDP
+        // listener, but require a new neutral handshake on this address.
+        relay->network(false, now);
+        peer_port = 0;
+    }
+    joined_ip = address;
+    joined_mask = mask;
+#endif
     if (!socket) {
         cyw43_arch_lwip_begin();
         socket = udp_new_ip_type(IPADDR_TYPE_V4);

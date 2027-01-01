@@ -21,9 +21,12 @@ for pinned in 0 1; do
     "$here/../src/relay_protocol/scx2.cpp" -o "$out/loop"
   "$out/loop"
 done
-c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
-  -DOMNI_WIFI_CONFIG_HEADER='"wifi_test_config.h"' -I"$here/wifi_shim" -I"$here/shim" -I"$here/../src" \
-  -I"$here/../src/relay_protocol" "$here/phone_wifi_test.cpp" "$here/../src/omni_phone_wifi.cpp" \
-  "$here/../src/omni_phone_relay.cpp" "$here/../src/relay_protocol/scx2.cpp" -o "$out/wifi"
-"$out/wifi"
-"$out/wifi" --pm-failure
+for discovery in 0 1; do
+  c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+    -DOMNI_CHAIR_DISCOVERY="$discovery" -DOMNI_PHONE_RELAY=1 \
+    -DOMNI_WIFI_CONFIG_HEADER='"wifi_test_config.h"' -I"$here/wifi_shim" -I"$here/shim" -I"$here/../src" \
+    -I"$here/../src/relay_protocol" "$here/phone_wifi_test.cpp" "$here/../src/omni_phone_wifi.cpp" \
+    "$here/../src/omni_phone_relay.cpp" "$here/../src/relay_protocol/scx2.cpp" -o "$out/wifi"
+  "$out/wifi"
+  "$out/wifi" --pm-failure
+done
